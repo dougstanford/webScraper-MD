@@ -134,6 +134,43 @@ function objectsToImages(doc) {
   }
 }
 
+/**
+ * Cloudflare's email obfuscation hex-encodes each address, XORed with a key
+ * in the first byte, and leaves "[email protected]" for a script to replace.
+ * No script runs here, so decode it ourselves. Returns null if malformed.
+ */
+function decodeCfEmail(hex) {
+  if (!hex || hex.length < 4 || !/^(?:[0-9a-f]{2})+$/i.test(hex)) return null;
+  const key = parseInt(hex.slice(0, 2), 16);
+  const bytes = [];
+  for (let i = 2; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16) ^ key);
+  try {
+    return decodeURIComponent(Buffer.from(bytes).toString('utf8'));
+  } catch {
+    return Buffer.from(bytes).toString('utf8');
+  }
+}
+
+function decodeProtectedEmails(doc) {
+  for (const el of doc.querySelectorAll('[data-cfemail]')) {
+    const email = decodeCfEmail(el.getAttribute('data-cfemail'));
+    if (!email) continue;
+    if (el.tagName === 'A') {
+      el.textContent = email;
+      el.removeAttribute('data-cfemail');
+    } else {
+      el.replaceWith(doc.createTextNode(email));
+    }
+  }
+
+  for (const anchor of doc.querySelectorAll('a[href*="/cdn-cgi/l/email-protection"]')) {
+    const href = anchor.getAttribute('href');
+    const email = decodeCfEmail(href.split('#')[1]) || decodeCfEmail(anchor.getAttribute('data-cfemail'))
+      || (/^[^\s@]+@[^\s@]+$/.test(anchor.textContent.trim()) ? anchor.textContent.trim() : null);
+    if (email) anchor.setAttribute('href', `mailto:${email}`);
+  }
+}
+
 function absolutise(doc, baseUrl) {
   const resolve = (value) => {
     try {
@@ -637,6 +674,7 @@ export function preprocess(doc, baseUrl) {
   restoreSemanticTags(doc);
   unwrapHeadingLinks(doc);
   objectsToImages(doc);
+  decodeProtectedEmails(doc);
   absolutise(doc, baseUrl);
   unlazyImages(doc, baseUrl);
   stripChrome(doc);

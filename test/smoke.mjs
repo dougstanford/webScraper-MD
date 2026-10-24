@@ -30,6 +30,10 @@ const page = (title, body, extraHead = '') => `<!doctype html><html><head><title
 
 const LOREM = '<p>' + 'This is a paragraph of real prose so Readability has something to score. '.repeat(6) + '</p>';
 
+// Cloudflare email obfuscation: key byte, then each byte XORed with it.
+const cfEmail = (email, key = 0x80) => key.toString(16).padStart(2, '0')
+  + [...Buffer.from(email)].map((b) => (b ^ key).toString(16).padStart(2, '0')).join('');
+
 const ROUTES = {
   '/robots.txt': { type: 'text/plain', body: 'User-agent: *\nDisallow: /docs/secret\n' },
   '/docs/a': {
@@ -45,6 +49,12 @@ const ROUTES = {
     body: page('Links', `${LOREM}<a href="/docs/secret">secret</a> <a href="/docs/r">redirect</a>`),
   },
   '/docs/secret': { type: 'text/html', body: page('Secret', LOREM) },
+  '/docs/email': {
+    type: 'text/html',
+    body: page('Email', `${LOREM}<p>Write to <a href="/cdn-cgi/l/email-protection#${cfEmail('help@example.com')}">
+      <span class="__cf_email__" data-cfemail="${cfEmail('help@example.com', 0x3c)}">[email&#160;protected]</span></a>
+      or <span class="__cf_email__" data-cfemail="${cfEmail('sales@example.com')}">[email&#160;protected]</span>.</p>`),
+  },
   '/docs/r': { status: 302, location: '/other/x' },
   '/other/x': { type: 'text/html', body: page('Offsite', LOREM) },
   '/docs/pic.png': { type: 'image/png', body: PNG },
@@ -135,6 +145,16 @@ try {
   await check('bad numeric flag fails fast', () => {
     assert.equal(r4.code, 1);
     assert.match(r4.err, /--depth needs a whole number/);
+  });
+
+  // --- Run 5: Cloudflare-obfuscated email addresses --------------------------
+  const r5 = await run(`${origin}/docs/email`);
+  await check('Cloudflare-protected emails are decoded', async () => {
+    assert.equal(r5.code, 0, r5.err);
+    const email = await fs.readFile(path.join(tmp, 'Email.md'), 'utf8');
+    assert.match(email, /\[help@example\.com\]\(mailto:help@example\.com\)/);
+    assert.match(email, /or sales@example\.com\./);
+    assert.ok(!/email protected|cdn-cgi/.test(email), email);
   });
 
   // --- Asset guards, called directly to get past the private-host check -------
