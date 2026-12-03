@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { downloadAsset } from '../src/assets.mjs';
+import { clipPage } from '../src/extract.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scrape.mjs');
 
@@ -149,6 +150,35 @@ try {
   });
   const direct = await ls(assetDir);
   assert.deepEqual(direct, ['pic.png', 'tricky.png']);
+
+  // --- Maths, with and without Readability -----------------------------------
+  const mathml = (tex, attrs = '') => `<math ${attrs}><semantics><mi>GLYPHS</mi><annotation encoding="application/x-tex">${tex}</annotation></semantics></math>`;
+  const eqnRow = (cells, tag) => `<tr class="ltx_eqn_row"><td></td>${cells}<td><span class="ltx_tag ltx_tag_equation">(${tag})</span></td></tr>`;
+  for (const readability of [true, false]) {
+    const clip = (body) => clipPage(page('Maths', `${LOREM}${body}${LOREM}`), `${origin}/docs/m`, { readability }).body;
+    const mode = readability ? 'readability' : 'no readability';
+
+    await check(`KaTeX and native MathML become TeX (${mode})`, () => {
+      const body = clip(`<p>Katex <span class="katex">${mathml('E=mc^2')}<span>E=mc2</span></span> end.</p>
+        <p>Native ${mathml('s_{1}')} end.</p><p>Alt <math alttext="x^{2}"><mi>GLYPHS</mi></math> end.</p>
+        <p>Prose <math alttext="x squared"><mi>y</mi></math> end.</p>`);
+      assert.match(body, /Katex \$E=mc\^2\$ end\./);
+      assert.match(body, /Native \$s_\{1\}\$ end\./);
+      assert.match(body, /Alt \$x\^\{2\}\$ end\./);
+      assert.match(body, /Prose y end\./);
+      assert.ok(!body.includes('GLYPHS'), body);
+    });
+    await check(`equation tables become tagged display maths (${mode})`, () => {
+      const body = clip(`<table class="ltx_equationgroup ltx_eqn_table"><tbody>
+        ${eqnRow(`<td>${mathml('a')}</td><td>${mathml('=b%\n+c')}.</td>`, '1')}${eqnRow(`<td>${mathml('d')}</td>`, 'A.2')}</tbody></table>`);
+      assert.ok(body.includes('$$\na =b+c. \\tag{1}\n$$\n\n$$\nd \\tag{A.2}\n$$'), body);
+    });
+    await check(`pipes in table-cell maths do not split the row (${mode})`, () => {
+      const body = clip(`<table><thead><tr><th>Name</th><th>Form</th></tr></thead><tbody>
+        <tr><td>Norm</td><td>${mathml('|a|+\\|b\\|', 'display="block"')}</td></tr></tbody></table>`);
+      assert.ok(body.includes('| Norm | $\\displaystyle \\vert a\\vert +\\Vert b\\Vert $ |'), body);
+    });
+  }
 
   console.log(`\nsmoke: ${passed} checks passed`);
 } finally {
