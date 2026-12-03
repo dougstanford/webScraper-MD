@@ -123,9 +123,17 @@ export function createTurndown(options = {}) {
     filter: (node) => node.nodeType === 1 && node.hasAttribute?.('data-wsmd-math'),
     replacement: (_content, node) => {
       const tex = node.getAttribute('data-wsmd-math');
-      return node.hasAttribute('data-wsmd-math-display')
-        ? `\n\n$$\n${tex}\n$$\n\n`
-        : `$${tex}$`;
+      const display = node.hasAttribute('data-wsmd-math-display');
+      const inline = tex.replace(/\s*\n\s*/g, ' ');
+      if (insideTableCell(node)) {
+        // A pipe or a line break would end the cell; \tag is display-only.
+        const cell = inline
+          .replace(/\\\|/g, '\\Vert ')
+          .replace(/\|/g, '\\vert ')
+          .replace(/\s*\\tag\{[^}]*\}/g, '');
+        return `$${display ? '\\displaystyle ' : ''}${cell}$`;
+      }
+      return display ? `\n\n$$\n${tex}\n$$\n\n` : `$${inline}$`;
     },
   });
 
@@ -166,6 +174,13 @@ export function createTurndown(options = {}) {
   });
 
   return td;
+}
+
+function insideTableCell(node) {
+  for (let el = node.parentNode; el; el = el.parentNode) {
+    if (el.nodeName === 'TD' || el.nodeName === 'TH') return true;
+  }
+  return false;
 }
 
 function encodeParens(href) {

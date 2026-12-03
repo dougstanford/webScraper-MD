@@ -378,7 +378,8 @@ async function main() {
           }
         }
       }
-      markdown = markdown.replace(/!\[([^\]]*)\]\((<[^>]+>|[^()\s]+)(?:\s+"[^"]*")?\)/g, (match, alt, rawSrc) => {
+      // Alt text can hold one level of brackets: a caption that cites "[142]".
+      markdown = markdown.replace(/!\[((?:\[[^[\]]*\]|[^\]])*)\]\((<[^>]+>|[^()\s]+)(?:\s+"[^"]*")?\)/g, (match, alt, rawSrc) => {
         const src = rawSrc.replace(/^<|>$/g, '');
         const local = map.get(src);
         return local ? `![[${local}]]` : match;

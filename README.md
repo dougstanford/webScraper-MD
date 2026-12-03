@@ -150,14 +150,17 @@ Matched to the reference clippings, not just to Turndown's defaults:
   backtick runs.
 - **Callouts** — Docusaurus admonitions, Mintlify notes, `data-callout` blocks
   and similar become Obsidian callouts (`> [!warning] Title`), nesting included.
-- **Highlights** `==like this==`, **maths** `$inline$` / `$$block$$`,
-  **strikethrough**, **task lists**.
+- **Highlights** `==like this==`, **strikethrough**, **task lists**.
+- **Maths** — `$inline$` / `$$block$$` from KaTeX, MathJax and native MathML,
+  wherever the page carries the TeX source. arXiv's numbered equations keep
+  their numbers as `\tag{n}`. Tables kept as HTML keep their MathML.
 - **Inline HTML** Obsidian renders natively (`<sub>`, `<sup>`, `<kbd>`, `<u>`,
   `<abbr>`, `<iframe>`) is preserved.
 - **No H1 restating the title** — the title lives in the frontmatter, as in
   every reference clipping.
-- Images, lazy-loaded images and `<picture>` resolve to absolute URLs; interface
-  icons (declared 24px or smaller) are dropped.
+- Images, lazy-loaded images, `<picture>` and image `<object>`s (arXiv's vector
+  figures) resolve to absolute URLs; interface icons (declared 24px or smaller)
+  are dropped.
 
 ## Fidelity check
 

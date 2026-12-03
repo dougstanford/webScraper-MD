@@ -112,6 +112,28 @@ function unwrapHeadingLinks(doc) {
   }
 }
 
+/**
+ * <object data="figure.svg"> is how LaTeXML (arXiv HTML) embeds vector figures.
+ * Turndown has no rule for it, so swap in the <img> it stands for.
+ */
+function objectsToImages(doc) {
+  for (const object of doc.querySelectorAll('object[data]')) {
+    const data = object.getAttribute('data');
+    const type = (object.getAttribute('type') || '').toLowerCase();
+    const isImage = type ? type.startsWith('image/') : /\.(svg|png|jpe?g|gif|webp|avif)([?#]|$)/i.test(data);
+    if (!isImage || data.startsWith('data:')) continue;
+
+    const img = doc.createElement('img');
+    img.setAttribute('src', data);
+    const alt = object.getAttribute('aria-label') || object.querySelector('img')?.getAttribute('alt');
+    if (alt) img.setAttribute('alt', alt);
+    for (const attr of ['width', 'height']) {
+      if (object.hasAttribute(attr)) img.setAttribute(attr, object.getAttribute(attr));
+    }
+    object.replaceWith(img);
+  }
+}
+
 function absolutise(doc, baseUrl) {
   const resolve = (value) => {
     try {
@@ -479,20 +501,69 @@ function calloutsToBlockquotes(doc) {
   }
 }
 
+const TEX_ANNOTATION = 'annotation[encoding="application/x-tex"], annotation[encoding="TeX"]';
+
+/** TeX source of a native <math> element, or '' when it carries none. */
+function texOf(math) {
+  const annotation = math.querySelector(TEX_ANNOTATION)?.textContent;
+  // alttext is free text on some sites, so without LaTeXML's class it has to
+  // look like TeX before it is trusted.
+  const alt = math.getAttribute('alttext') || '';
+  const trusted = math.classList.contains('ltx_Math') || /[\\^_{}]/.test(alt);
+  return cleanTex(annotation || (trusted ? alt : ''));
+}
+
+/** LaTeXML wraps long source with "%\n"; a blank line would end a $$ block. */
+function cleanTex(tex) {
+  return tex.replace(/(^|[^\\])%[ \t]*\n\s*/g, '$1').replace(/\n\s*\n/g, '\n').trim();
+}
+
 /**
- * Replace rendered maths (KaTeX / MathJax) with a single placeholder element
- * carrying the TeX source, so we emit $...$ instead of a wall of spans.
+ * LaTeXML (arXiv HTML) lays numbered equations out as tables. Replace each row
+ * with one display block, its number moved into \tag{}.
+ */
+function unwrapEquationTables(doc, makePlaceholder) {
+  for (const table of doc.querySelectorAll('table.ltx_eqn_table')) {
+    const rows = [...table.querySelectorAll('tr')].map((row) => {
+      const maths = [...row.querySelectorAll('math')];
+      const rest = row.cloneNode(true);
+      for (const el of rest.querySelectorAll('math, .ltx_tag')) el.remove();
+      return {
+        tex: maths.map(texOf),
+        tag: (row.querySelector('.ltx_tag')?.textContent || '').replace(/[()\s]/g, ''),
+        // Trailing punctuation belongs to the equation; words are prose we must keep.
+        rest: rest.textContent.trim(),
+      };
+    }).filter((row) => row.tex.length || row.rest);
+
+    const convertible = rows.length
+      && rows.every((row) => row.tex.length && row.tex.every(Boolean) && /^[.,;:]?$/.test(row.rest));
+    if (!convertible) continue;
+
+    table.replaceWith(...rows.map(({ tex, tag, rest }) => makePlaceholder(
+      `${tex.join(' ')}${rest}${tag ? ` \\tag{${tag}}` : ''}`, true, 'p',
+    )));
+  }
+}
+
+/**
+ * Mark maths (KaTeX, MathJax, native MathML) with its TeX source, so we emit
+ * $...$ instead of a wall of spans.
  */
 function tagMath(doc) {
-  const makePlaceholder = (tex, display) => {
-    const span = doc.createElement('span');
-    span.setAttribute('data-wsmd-math', tex);
-    if (display) span.setAttribute('data-wsmd-math-display', 'true');
-    return span;
+  const makePlaceholder = (tex, display, tagName = 'span') => {
+    const el = doc.createElement(tagName);
+    el.setAttribute('data-wsmd-math', tex);
+    if (display) el.setAttribute('data-wsmd-math-display', 'true');
+    // Readability and Turndown both discard empty elements before our rule runs.
+    el.textContent = tex;
+    return el;
   };
 
+  unwrapEquationTables(doc, makePlaceholder);
+
   for (const el of doc.querySelectorAll('.katex, .katex-display, mjx-container, .MathJax, .math')) {
-    const annotation = el.querySelector('annotation[encoding="application/x-tex"], annotation[encoding="TeX"]');
+    const annotation = el.querySelector(TEX_ANNOTATION);
     const scriptTex = el.querySelector('script[type^="math/tex"]');
     const tex = (annotation?.textContent || scriptTex?.textContent || el.getAttribute('data-tex') || '').trim();
     if (!tex) continue;
@@ -500,6 +571,15 @@ function tagMath(doc) {
       || el.getAttribute('display') === 'block'
       || /mode=display/.test(scriptTex?.getAttribute('type') || '');
     el.replaceWith(makePlaceholder(tex, display));
+  }
+
+  // Tagged in place, not replaced: a table Turndown keeps as HTML then still
+  // holds MathML, which Obsidian renders there, where $...$ would stay literal.
+  for (const math of doc.querySelectorAll('math')) {
+    const tex = texOf(math);
+    if (!tex) continue;
+    math.setAttribute('data-wsmd-math', tex);
+    if (math.getAttribute('display') === 'block') math.setAttribute('data-wsmd-math-display', 'true');
   }
 }
 
@@ -541,7 +621,10 @@ function tagFigures(doc) {
     const caption = figure.querySelector('figcaption');
     if (!caption) continue;
     const img = figure.querySelector('img');
-    const text = caption.textContent.trim();
+    // MathML's text repeats each symbol as glyphs and as TeX; keep the TeX.
+    const plain = caption.cloneNode(true);
+    for (const el of plain.querySelectorAll('[data-wsmd-math]')) el.textContent = el.getAttribute('data-wsmd-math');
+    const text = plain.textContent.trim();
     if (img && text && !img.getAttribute('alt')) img.setAttribute('alt', text);
     figure.setAttribute('data-wsmd-figure', text);
   }
@@ -553,6 +636,7 @@ function tagFigures(doc) {
 export function preprocess(doc, baseUrl) {
   restoreSemanticTags(doc);
   unwrapHeadingLinks(doc);
+  objectsToImages(doc);
   absolutise(doc, baseUrl);
   unlazyImages(doc, baseUrl);
   stripChrome(doc);
