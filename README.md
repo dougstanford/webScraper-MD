@@ -158,8 +158,9 @@ Matched to the reference clippings, not just to Turndown's defaults:
   `<abbr>`, `<iframe>`) is preserved.
 - **No H1 restating the title** — the title lives in the frontmatter, as in
   every reference clipping.
-- Images, lazy-loaded images and `<picture>` resolve to absolute URLs; interface
-  icons (declared 24px or smaller) are dropped.
+- Images, lazy-loaded images, `<picture>` and image `<object>`s (arXiv's vector
+  figures) resolve to absolute URLs; interface icons (declared 24px or smaller)
+  are dropped.
 
 ## Fidelity check
 

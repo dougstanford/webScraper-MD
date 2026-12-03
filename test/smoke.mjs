@@ -180,6 +180,19 @@ try {
     });
   }
 
+  // --- <object> figures ------------------------------------------------------
+  for (const readability of [true, false]) {
+    await check(`image objects become images, others do not (${readability ? 'readability' : 'no readability'})`, () => {
+      const { body, images } = clipPage(page('Figures', `${LOREM}
+        <figure><object type="image/svg+xml" data="v2/fig.svg" width="530" height="354"></object>
+        <figcaption>Figure 1: data from [142] for ${mathml('n')}</figcaption></figure>
+        <p>Doc <object type="application/pdf" data="v2/doc.pdf">fallback text</object></p>${LOREM}`), `${origin}/docs/m`, { readability });
+      assert.deepEqual(images, [`${origin}/docs/v2/fig.svg`]);
+      assert.ok(body.includes(`![Figure 1: data from [142] for n](${origin}/docs/v2/fig.svg)`), body);
+      assert.ok(!body.includes('doc.pdf'), body);
+    });
+  }
+
   console.log(`\nsmoke: ${passed} checks passed`);
 } finally {
   server.close();

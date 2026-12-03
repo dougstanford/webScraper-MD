@@ -112,6 +112,28 @@ function unwrapHeadingLinks(doc) {
   }
 }
 
+/**
+ * <object data="figure.svg"> is how LaTeXML (arXiv HTML) embeds vector figures.
+ * Turndown has no rule for it, so swap in the <img> it stands for.
+ */
+function objectsToImages(doc) {
+  for (const object of doc.querySelectorAll('object[data]')) {
+    const data = object.getAttribute('data');
+    const type = (object.getAttribute('type') || '').toLowerCase();
+    const isImage = type ? type.startsWith('image/') : /\.(svg|png|jpe?g|gif|webp|avif)([?#]|$)/i.test(data);
+    if (!isImage || data.startsWith('data:')) continue;
+
+    const img = doc.createElement('img');
+    img.setAttribute('src', data);
+    const alt = object.getAttribute('aria-label') || object.querySelector('img')?.getAttribute('alt');
+    if (alt) img.setAttribute('alt', alt);
+    for (const attr of ['width', 'height']) {
+      if (object.hasAttribute(attr)) img.setAttribute(attr, object.getAttribute(attr));
+    }
+    object.replaceWith(img);
+  }
+}
+
 function absolutise(doc, baseUrl) {
   const resolve = (value) => {
     try {
@@ -599,7 +621,10 @@ function tagFigures(doc) {
     const caption = figure.querySelector('figcaption');
     if (!caption) continue;
     const img = figure.querySelector('img');
-    const text = caption.textContent.trim();
+    // MathML's text repeats each symbol as glyphs and as TeX; keep the TeX.
+    const plain = caption.cloneNode(true);
+    for (const el of plain.querySelectorAll('[data-wsmd-math]')) el.textContent = el.getAttribute('data-wsmd-math');
+    const text = plain.textContent.trim();
     if (img && text && !img.getAttribute('alt')) img.setAttribute('alt', text);
     figure.setAttribute('data-wsmd-figure', text);
   }
@@ -611,6 +636,7 @@ function tagFigures(doc) {
 export function preprocess(doc, baseUrl) {
   restoreSemanticTags(doc);
   unwrapHeadingLinks(doc);
+  objectsToImages(doc);
   absolutise(doc, baseUrl);
   unlazyImages(doc, baseUrl);
   stripChrome(doc);
