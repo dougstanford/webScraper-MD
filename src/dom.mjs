@@ -379,7 +379,13 @@ function tagCodeLanguages(doc) {
 
   for (const pre of doc.querySelectorAll('pre')) {
     const code = pre.querySelector('code');
-    const candidates = [code, pre, pre.parentElement].filter(Boolean);
+    // Jekyll/Rouge nests it as div.language-x > div.highlight > pre, so look a
+    // few wrappers up, but only through wrappers that hold this one block.
+    const candidates = [code, pre].filter(Boolean);
+    for (let el = pre.parentElement, hops = 0; el && hops < 3; el = el.parentElement, hops += 1) {
+      if (el.querySelectorAll('pre').length !== 1) break;
+      candidates.push(el);
+    }
     let language = null;
     for (const el of candidates) {
       language = language
@@ -428,6 +434,9 @@ function unwrapCodeBlocks(doc) {
       // callout, quote, list item or table cell, which carry meaning.
       if (!/^(DIV|SECTION|FIGURE|SPAN)$/.test(wrapper.tagName)) break;
       if (wrapper.matches(CODE_WRAPPER_STOP_SELECTOR)) break;
+      // A wrapper shared with another block is not this block's decoration;
+      // lifting out of it would swallow the neighbour as a "label".
+      if (wrapper.querySelectorAll('pre').length > 1) break;
       // Stop as soon as the wrapper carries prose of its own.
       if ((wrapper.textContent || '').trim().length > preText.length + 40) break;
       wrapper = wrapper.parentElement;

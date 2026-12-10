@@ -55,6 +55,14 @@ const ROUTES = {
       <span class="__cf_email__" data-cfemail="${cfEmail('help@example.com', 0x3c)}">[email&#160;protected]</span></a>
       or <span class="__cf_email__" data-cfemail="${cfEmail('sales@example.com')}">[email&#160;protected]</span>.</p>`),
   },
+  '/docs/rouge': {
+    type: 'text/html',
+    body: page('Rouge', `${LOREM}
+      <div class="language-python highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="k">def</span> <span class="nf">f</span><span class="p">():</span>
+    <span class="k">pass</span>
+</code></pre></div></div>
+      <div class="language-ruby"><div><pre><code>first block</code></pre></div><div><pre><code>second block</code></pre></div></div>`),
+  },
   '/docs/r': { status: 302, location: '/other/x' },
   '/other/x': { type: 'text/html', body: page('Offsite', LOREM) },
   '/docs/pic.png': { type: 'image/png', body: PNG },
@@ -155,6 +163,17 @@ try {
     assert.match(email, /\[help@example\.com\]\(mailto:help@example\.com\)/);
     assert.match(email, /or sales@example\.com\./);
     assert.ok(!/email protected|cdn-cgi/.test(email), email);
+  });
+
+  // --- Run 6: Jekyll/Rouge keeps the language two wrappers above <pre> -------
+  const r6 = await run(`${origin}/docs/rouge`);
+  await check('language on an outer wrapper reaches the fence', async () => {
+    assert.equal(r6.code, 0, r6.err);
+    const rouge = await fs.readFile(path.join(tmp, 'Rouge.md'), 'utf8');
+    assert.match(rouge, /```python\ndef f\(\):\n {4}pass\n```/);
+    // A wrapper shared by several blocks says nothing about any one of them.
+    assert.match(rouge, /```\nfirst block\n```/);
+    assert.match(rouge, /```\nsecond block\n```/);
   });
 
   // --- Asset guards, called directly to get past the private-host check -------
