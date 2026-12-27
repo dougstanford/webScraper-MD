@@ -15,8 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { downloadAsset } from '../src/assets.mjs';
+import { createAssetStore, downloadAsset, localiseHtmlImages } from '../src/assets.mjs';
 import { clipPage } from '../src/extract.mjs';
+import { uniqueName } from '../src/filename.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scrape.mjs');
 
@@ -78,6 +79,13 @@ const ROUTES = {
     type: 'text/html',
     body: wikiJsPage('FAQ', `${LOREM}${wikiJsHeading(2, 'Why is the nozzle clogged?')}${LOREM}${wikiJsHeading(2, 'How do I level the bed?')}${LOREM}`),
   },
+  '/kb/guides/one': {
+    type: 'text/html',
+    body: wikiJsPage('One', `${LOREM}<table><tr><td>Step</td><td><img src="/docs/pic.png"></td></tr>
+      <tr><td>Next</td><td><img src="/other/pic.png"></td></tr></table><a href="/kb/guides/two">Two</a>`),
+  },
+  '/kb/guides/two': { type: 'text/html', body: wikiJsPage('Two', `${LOREM}<p><img src="/docs/pic.png"></p>`) },
+  '/other/pic.png': { type: 'image/png', body: PNG },
   '/docs/r': { status: 302, location: '/other/x' },
   '/other/x': { type: 'text/html', body: page('Offsite', LOREM) },
   '/docs/pic.png': { type: 'image/png', body: PNG },
@@ -206,6 +214,29 @@ try {
     assert.match(faq, /^## How do I level the bed\?$/m);
   });
 
+  // --- Run 8: --assets end to end ----------------------------------------------
+  // The CLI refuses images on a loopback host, so give the server a public name.
+  const alias = `data:text/javascript,${encodeURIComponent(`const real = globalThis.fetch;
+    globalThis.fetch = (url, init) => real(String(url).replace('http://kb.example', '${origin}'), init)
+      .then((res) => Object.defineProperty(res, 'url', { value: res.url.replace('${origin}', 'http://kb.example') }));`)}`;
+  const assetOut = path.join(tmp, 'cli-assets');
+  const r8 = await new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--import', alias, CLI, 'http://kb.example/kb/guides/one', '--crawl',
+      '--assets', '--tree', '--scope', 'http://kb.example/kb', '--out', assetOut, '--delay', '0']);
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => resolve({ code, err }));
+  });
+  await check('--assets localises HTML-table images and shares repeats', async () => {
+    assert.equal(r8.code, 0, r8.err);
+    assert.deepEqual(await ls(path.join(assetOut, 'attachments')), ['pic 2.png', 'pic.png']);
+    const one = await fs.readFile(path.join(assetOut, 'guides', 'One.md'), 'utf8');
+    assert.match(one, /<img src="\.\.\/attachments\/pic\.png">/);
+    assert.match(one, /<img src="\.\.\/attachments\/pic%202\.png">/);
+    const two = await fs.readFile(path.join(assetOut, 'guides', 'Two.md'), 'utf8');
+    assert.match(two, /!\[\[pic\.png\]\]/);
+  });
+
   // --- Leading heading: dropped only when it restates the title ----------------
   await check('first heading is kept when it differs from the title', () => {
     const lead = (title, h1) => clipPage(
@@ -233,6 +264,34 @@ try {
   });
   const direct = await ls(assetDir);
   assert.deepEqual(direct, ['pic.png', 'tricky.png']);
+
+  // --- Asset names, reuse, and images in raw HTML ------------------------------
+  await check('a repeated name is numbered before its extension', () => {
+    const names = new Set();
+    assert.deepEqual([1, 2, 3].map(() => uniqueName('load', names, '.jpg')), ['load.jpg', 'load 2.jpg', 'load 3.jpg']);
+    assert.deepEqual([1, 2].map(() => uniqueName('Site 10.2', names)), ['Site 10.2', 'Site 10.2 2']);
+  });
+  const storeDir = path.join(tmp, 'store');
+  const store = createAssetStore({ dir: storeDir, taken: new Set(), userAgent: 'smoke', allowPrivateHosts: true });
+  await check('an image URL used on several pages is stored once', async () => {
+    const first = await store(`${origin}/docs/pic.png`);
+    const [again, fragment, other] = await Promise.all(
+      ['/docs/pic.png', '/docs/pic.png#x', '/other/pic.png'].map((p) => store(origin + p)),
+    );
+    assert.deepEqual([first, again, fragment, other].map((a) => a.name), ['pic.png', 'pic.png', 'pic.png', 'pic 2.png']);
+    assert.deepEqual(await ls(storeDir), ['pic 2.png', 'pic.png']);
+  });
+  await check('images in tables kept as HTML point at local files', () => {
+    const { markdown, images } = clipPage(page('Table', `${LOREM}<table><tr><td>
+      <img src="/docs/pic.png?a=1&amp;b=2" srcset="/docs/big.png 2x" alt="a > b"><img src="/docs/no.png"></td></tr></table>`), `${origin}/docs/t`,
+    { readability: false }); // Readability would unwrap a one-cell table
+    const src = `${origin}/docs/pic.png?a=1&b=2`;
+    assert.ok(images.includes(src), images.join());
+    assert.match(markdown, /<table>/);
+    const out = localiseHtmlImages(markdown, (s) => (s === src ? '../attachments/pic%202.png' : undefined));
+    assert.match(out, /<img src="\.\.\/attachments\/pic%202\.png" alt="a (>|&gt;) b">/);
+    assert.ok(out.includes(`<img src="${origin}/docs/no.png">`), out);
+  });
 
   // --- Maths, with and without Readability -----------------------------------
   const mathml = (tex, attrs = '') => `<math ${attrs}><semantics><mi>GLYPHS</mi><annotation encoding="application/x-tex">${tex}</annotation></semantics></math>`;

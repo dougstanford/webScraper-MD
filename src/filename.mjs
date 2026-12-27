@@ -46,15 +46,15 @@ export function pathFromUrl(url, scopePrefix) {
   return segments.map((segment) => sanitiseFilename(safeDecode(segment)));
 }
 
-/** Ensure uniqueness within a run: "Name", "Name 2", "Name 3", ... */
-export function uniqueName(name, taken) {
-  if (!taken.has(name.toLowerCase())) {
-    taken.add(name.toLowerCase());
-    return name;
-  }
-  let n = 2;
-  while (taken.has(`${name} ${n}`.toLowerCase())) n += 1;
-  const result = `${name} ${n}`;
+/**
+ * Ensure uniqueness within a run: "Name", "Name 2", "Name 3", ...
+ *
+ * A file extension goes in `ext`, which keeps it last: "load 2.jpg". It is not
+ * read from the name, because a note title such as "Bitbucket 10.2" has a dot.
+ */
+export function uniqueName(name, taken, ext = '') {
+  let result = `${name}${ext}`;
+  for (let n = 2; taken.has(result.toLowerCase()); n += 1) result = `${name} ${n}${ext}`;
   taken.add(result.toLowerCase());
   return result;
 }
