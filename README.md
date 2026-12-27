@@ -99,7 +99,7 @@ node scrape.mjs https://example.com/docs/start --crawl --dry-run
 | `--tree` | Mirror the site's URL path as subfolders instead of a flat folder. |
 | `--index [name]` | Write an index note linking every clipped page. Defaults to the site name. |
 | `--wikilinks` | Rewrite links between clipped pages as `[[Note]]` / `[[Note\|text]]`. |
-| `--assets` | Download images into `<out>/attachments` and embed them as `![[file.png]]`. Only responses that are images are stored, up to 15 MB each; private and loopback hosts are refused. |
+| `--assets` | Download images into `<out>/attachments` and embed them as `![[file.png]]`, or as `<img src="attachments/file.png">` in tables kept as HTML. An image used on several pages is stored once. Only responses that are images are stored, up to 15 MB each; private and loopback hosts are refused. |
 | `--tags <a,b,c>` | Frontmatter tags (default `clippings`). |
 | `--filename <mode>` | Note name from `title` (default), `h1`, or `slug`. |
 | `--strip-site-suffix` | Trim `" - Site Name"` / `" \| Site Name"` from titles. |
@@ -157,7 +157,9 @@ Matched to the reference clippings, not just to Turndown's defaults:
 - **Inline HTML** Obsidian renders natively (`<sub>`, `<sup>`, `<kbd>`, `<u>`,
   `<abbr>`, `<iframe>`) is preserved.
 - **No H1 restating the title** — the title lives in the frontmatter, as in
-  every reference clipping.
+  every reference clipping. A first heading that differs from the title stays.
+- **Wiki.js** — the article and its links are read from the page's inert
+  `<template slot="contents">`, so these sites do not need `--render`.
 - Images, lazy-loaded images, `<picture>` and image `<object>`s (arXiv's vector
   figures) resolve to absolute URLs; interface icons (declared 24px or smaller)
   are dropped.

@@ -9,7 +9,7 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { Readability, isProbablyReaderable } from '@mozilla/readability';
 
-import { preprocess } from './dom.mjs';
+import { preprocess, unwrapWikiJsContents, WIKIJS_CONTENTS_SELECTOR } from './dom.mjs';
 import { createTurndown, tidyMarkdown } from './markdown.mjs';
 import { extractMetadata, buildFrontmatter } from './frontmatter.mjs';
 
@@ -72,6 +72,14 @@ function selectContent(doc, url, { readability = true } = {}) {
         keepClasses: true, // our callout/code rules read classes downstream
       }).parse();
     } catch { /* fall through to the container */ }
+  }
+
+  // The Wiki.js contents are rendered Markdown and exactly the article, so they
+  // skip the length and link-density checks below: a short page or a page of links would fail them,
+  // and Readability drops every heading Wiki.js classes "toc-header".
+  const wikiJs = doc.querySelector(WIKIJS_CONTENTS_SELECTOR);
+  if (wikiJs && (textLength(wikiJs.textContent) || wikiJs.querySelector('img'))) {
+    return { article, html: wikiJs.innerHTML };
   }
 
   const articleLength = article?.textContent ? textLength(article.textContent) : 0;
@@ -152,7 +160,11 @@ export function clipPage(html, url, options = {}) {
   const doc = dom.window.document;
 
   // Metadata comes off the untouched document; preprocessing removes <meta>.
+  // Cloned before the Wiki.js contents are unwrapped: Wiki.js keeps the page
+  // title outside them, so their first <h1> is a section heading, not the title.
   const preMeta = { doc: doc.cloneNode(true) };
+
+  unwrapWikiJsContents(doc);
 
   // Every link on the untouched page, for the crawler: a docs site keeps its
   // index in the sidebar, which preprocessing and Readability both remove.
@@ -167,7 +179,7 @@ export function clipPage(html, url, options = {}) {
   // rebuilds nodes, and our data-wsmd-* markers must survive into Turndown.
   const fragment = parseDocument(`<body>${contentHtml}</body>`, url);
   preprocess(fragment.window.document, url);
-  dropRedundantTitle(fragment.window.document, meta);
+  dropRedundantTitle(fragment.window.document, [meta.title, preMeta.doc.title]);
 
   const td = createTurndown({ wikilinkEmbeds });
   const body = tidyMarkdown(td.turndown(fragment.window.document.body.innerHTML));
@@ -188,22 +200,31 @@ export function clipPage(html, url, options = {}) {
  * The clipper never repeats the page title as a body H1 — it lives in the
  * frontmatter. Drop a leading heading that only restates it.
  */
-function dropRedundantTitle(doc, meta) {
+function dropRedundantTitle(doc, titles) {
   const heading = doc.querySelector('h1');
   if (!heading) return;
   const headingText = normaliseTitle(heading.textContent);
   if (!headingText) return;
 
-  const candidates = [meta.title, meta.h1].filter(Boolean).map(normaliseTitle);
-  const matches = candidates.some((candidate) => candidate === headingText
-    || candidate.startsWith(`${headingText} `)
-    || headingText.startsWith(`${candidate} `));
+  // Compared with the page's titles only. The page's first <h1> is usually this
+  // same heading, so comparing with that would always match.
+  const matches = titles.map(normaliseTitle).filter(Boolean)
+    .some((title) => isTitlePart(headingText, title) || isTitlePart(title, headingText));
   if (!matches) return;
 
   // Only when it really is the top of the document, not a mid-page section.
   const body = doc.body;
   const firstMeaningful = [...body.children].find((el) => (el.textContent || '').trim());
   if (heading === firstMeaningful || firstMeaningful?.contains(heading)) heading.remove();
+}
+
+/**
+ * True when `part` is all of `title`, or a run of its separator-delimited parts:
+ * "Setup" in "Setup | Site", but not in "Setup on Linux".
+ */
+function isTitlePart(part, title) {
+  const split = (text) => text.split(/\s+[|\-–—·»]\s+/).join('\n');
+  return `\n${split(title)}\n`.includes(`\n${split(part)}\n`);
 }
 
 function normaliseTitle(text) {
@@ -238,6 +259,7 @@ function collectImages(doc) {
  */
 export function collectAllLinks(html, url) {
   const dom = parseDocument(html, url);
+  unwrapWikiJsContents(dom.window.document);
   const links = collectLinks(dom.window.document, url);
   dom.window.close();
   return links;

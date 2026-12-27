@@ -15,8 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { downloadAsset } from '../src/assets.mjs';
+import { createAssetStore, downloadAsset, localiseHtmlImages } from '../src/assets.mjs';
 import { clipPage } from '../src/extract.mjs';
+import { uniqueName } from '../src/filename.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scrape.mjs');
 
@@ -29,6 +30,13 @@ const page = (title, body, extraHead = '') => `<!doctype html><html><head><title
 <main><article><h1>${title}</h1>${body}</article></main></body></html>`;
 
 const LOREM = '<p>' + 'This is a paragraph of real prose so Readability has something to score. '.repeat(6) + '</p>';
+
+// Wiki.js: the title sits outside the article, which is inert until its app runs.
+const wikiJsPage = (title, contents) => `<!doctype html><html><head><title>${title} | Smoke Wiki</title>
+<meta property="og:title" content="${title}"></head><body><div id="root"><page title="${title}">
+<template slot="contents"><div>${contents}</div></template><template slot="comments"><div><comments></comments></div></template>
+</page></div></body></html>`;
+const wikiJsHeading = (level, text) => `<h${level} id="x" class="toc-header"><a class="toc-anchor" href="#x">¶</a> ${text}</h${level}>`;
 
 // Cloudflare email obfuscation: key byte, then each byte XORed with it.
 const cfEmail = (email, key = 0x80) => key.toString(16).padStart(2, '0')
@@ -63,6 +71,21 @@ const ROUTES = {
 </code></pre></div></div>
       <div class="language-ruby"><div><pre><code>first block</code></pre></div><div><pre><code>second block</code></pre></div></div>`),
   },
+  '/wiki/start': {
+    type: 'text/html',
+    body: wikiJsPage('Start', `${wikiJsHeading(1, 'Guides')}<ul><li><a href="/wiki/faq">Questions and answers</a></li></ul>`),
+  },
+  '/wiki/faq': {
+    type: 'text/html',
+    body: wikiJsPage('FAQ', `${LOREM}${wikiJsHeading(2, 'Why is the nozzle clogged?')}${LOREM}${wikiJsHeading(2, 'How do I level the bed?')}${LOREM}`),
+  },
+  '/kb/guides/one': {
+    type: 'text/html',
+    body: wikiJsPage('One', `${LOREM}<table><tr><td>Step</td><td><img src="/docs/pic.png"></td></tr>
+      <tr><td>Next</td><td><img src="/other/pic.png"></td></tr></table><a href="/kb/guides/two">Two</a>`),
+  },
+  '/kb/guides/two': { type: 'text/html', body: wikiJsPage('Two', `${LOREM}<p><img src="/docs/pic.png"></p>`) },
+  '/other/pic.png': { type: 'image/png', body: PNG },
   '/docs/r': { status: 302, location: '/other/x' },
   '/other/x': { type: 'text/html', body: page('Offsite', LOREM) },
   '/docs/pic.png': { type: 'image/png', body: PNG },
@@ -176,6 +199,58 @@ try {
     assert.match(rouge, /```\nsecond block\n```/);
   });
 
+  // --- Run 7: Wiki.js keeps the article in an inert template ------------------
+  const r7 = await run(`${origin}/wiki/start`, '--crawl');
+  await check('Wiki.js contents are clipped and their links crawled', async () => {
+    assert.equal(r7.code, 0, r7.err);
+    // Short and all links, which would fail the generic container checks.
+    const start = await fs.readFile(path.join(tmp, 'Start.md'), 'utf8');
+    assert.match(start, /^# Guides\n\n- \[Questions and answers\]/m);
+    assert.ok((await ls(tmp)).includes('FAQ.md'), r7.err);
+  });
+  await check('Wiki.js toc-header headings survive', async () => {
+    const faq = await fs.readFile(path.join(tmp, 'FAQ.md'), 'utf8');
+    assert.match(faq, /^## Why is the nozzle clogged\?$/m);
+    assert.match(faq, /^## How do I level the bed\?$/m);
+  });
+
+  // --- Run 8: --assets end to end ----------------------------------------------
+  // The CLI refuses images on a loopback host, so give the server a public name.
+  const alias = `data:text/javascript,${encodeURIComponent(`const real = globalThis.fetch;
+    globalThis.fetch = (url, init) => real(String(url).replace('http://kb.example', '${origin}'), init)
+      .then((res) => Object.defineProperty(res, 'url', { value: res.url.replace('${origin}', 'http://kb.example') }));`)}`;
+  const assetOut = path.join(tmp, 'cli-assets');
+  const r8 = await new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--import', alias, CLI, 'http://kb.example/kb/guides/one', '--crawl',
+      '--assets', '--tree', '--scope', 'http://kb.example/kb', '--out', assetOut, '--delay', '0']);
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => resolve({ code, err }));
+  });
+  await check('--assets localises HTML-table images and shares repeats', async () => {
+    assert.equal(r8.code, 0, r8.err);
+    assert.deepEqual(await ls(path.join(assetOut, 'attachments')), ['pic 2.png', 'pic.png']);
+    const one = await fs.readFile(path.join(assetOut, 'guides', 'One.md'), 'utf8');
+    assert.match(one, /<img src="\.\.\/attachments\/pic\.png">/);
+    assert.match(one, /<img src="\.\.\/attachments\/pic%202\.png">/);
+    const two = await fs.readFile(path.join(assetOut, 'guides', 'Two.md'), 'utf8');
+    assert.match(two, /!\[\[pic\.png\]\]/);
+  });
+
+  // --- Leading heading: dropped only when it restates the title ----------------
+  await check('first heading is kept when it differs from the title', () => {
+    const lead = (title, h1) => clipPage(
+      `<html><head><title>${title}</title></head><body><article><h1>${h1}</h1>${LOREM}</article></body></html>`,
+      `${origin}/docs/t`,
+      { readability: false }, // Readability demotes every <h1>, which hides this check
+    ).body.split('\n')[0];
+    assert.equal(lead('Release Notes | Site', 'Series 5.2.1'), '# Series 5.2.1');
+    assert.equal(lead('Setup on Linux', 'Setup'), '# Setup');
+    assert.match(lead('Setup', 'Setup'), /^This is a paragraph/);
+    assert.match(lead('Setup | Site 10.2', 'Setup'), /^This is a paragraph/);
+    assert.match(lead('Site - Setup', 'Setup'), /^This is a paragraph/);
+  });
+
   // --- Asset guards, called directly to get past the private-host check -------
   const assetDir = path.join(tmp, 'direct-assets');
   const taken = new Set();
@@ -189,6 +264,34 @@ try {
   });
   const direct = await ls(assetDir);
   assert.deepEqual(direct, ['pic.png', 'tricky.png']);
+
+  // --- Asset names, reuse, and images in raw HTML ------------------------------
+  await check('a repeated name is numbered before its extension', () => {
+    const names = new Set();
+    assert.deepEqual([1, 2, 3].map(() => uniqueName('load', names, '.jpg')), ['load.jpg', 'load 2.jpg', 'load 3.jpg']);
+    assert.deepEqual([1, 2].map(() => uniqueName('Site 10.2', names)), ['Site 10.2', 'Site 10.2 2']);
+  });
+  const storeDir = path.join(tmp, 'store');
+  const store = createAssetStore({ dir: storeDir, taken: new Set(), userAgent: 'smoke', allowPrivateHosts: true });
+  await check('an image URL used on several pages is stored once', async () => {
+    const first = await store(`${origin}/docs/pic.png`);
+    const [again, fragment, other] = await Promise.all(
+      ['/docs/pic.png', '/docs/pic.png#x', '/other/pic.png'].map((p) => store(origin + p)),
+    );
+    assert.deepEqual([first, again, fragment, other].map((a) => a.name), ['pic.png', 'pic.png', 'pic.png', 'pic 2.png']);
+    assert.deepEqual(await ls(storeDir), ['pic 2.png', 'pic.png']);
+  });
+  await check('images in tables kept as HTML point at local files', () => {
+    const { markdown, images } = clipPage(page('Table', `${LOREM}<table><tr><td>
+      <img src="/docs/pic.png?a=1&amp;b=2" srcset="/docs/big.png 2x" alt="a > b"><img src="/docs/no.png"></td></tr></table>`), `${origin}/docs/t`,
+    { readability: false }); // Readability would unwrap a one-cell table
+    const src = `${origin}/docs/pic.png?a=1&b=2`;
+    assert.ok(images.includes(src), images.join());
+    assert.match(markdown, /<table>/);
+    const out = localiseHtmlImages(markdown, (s) => (s === src ? '../attachments/pic%202.png' : undefined));
+    assert.match(out, /<img src="\.\.\/attachments\/pic%202\.png" alt="a (>|&gt;) b">/);
+    assert.ok(out.includes(`<img src="${origin}/docs/no.png">`), out);
+  });
 
   // --- Maths, with and without Readability -----------------------------------
   const mathml = (tex, attrs = '') => `<math ${attrs}><semantics><mi>GLYPHS</mi><annotation encoding="application/x-tex">${tex}</annotation></semantics></math>`;

@@ -10,6 +10,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { JSDOM } from 'jsdom';
+
 import { sanitiseFilename, uniqueName, safeDecode } from './filename.mjs';
 
 /** Largest image we will store. */
@@ -59,7 +61,7 @@ export async function downloadAsset(src, {
   const stem = sanitiseFilename(path.basename(base, path.extname(base)) || 'image', { maxLength: 96 });
 
   if (dryRun) {
-    return { name: uniqueName(`${stem}${IMAGE_EXTENSIONS.has(urlExt) ? urlExt : '.png'}`, taken), wrote: false };
+    return { name: uniqueName(stem, taken, IMAGE_EXTENSIONS.has(urlExt) ? urlExt : '.png'), wrote: false };
   }
 
   const controller = new AbortController();
@@ -96,7 +98,7 @@ export async function downloadAsset(src, {
   // Trust the content type for the extension; fall back to a known image
   // extension from the URL; never write whatever the URL happened to end in.
   const ext = EXT_BY_TYPE[contentType] || (IMAGE_EXTENSIONS.has(urlExt) ? urlExt : '.png');
-  const name = uniqueName(`${stem}${ext}`, taken);
+  const name = uniqueName(stem, taken, ext);
   const file = path.join(dir, name);
 
   if (!overwrite && await exists(file)) return { name, wrote: false };
@@ -104,6 +106,43 @@ export async function downloadAsset(src, {
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(file, buffer);
   return { name, wrote: true };
+}
+
+/**
+ * A `downloadAsset` that stores each URL once per run, however many pages use it.
+ *
+ * Promises are cached rather than results, because pages are clipped in parallel
+ * and two can ask for the same image at once. A failed download is forgotten, so
+ * the next page that uses the image tries again.
+ */
+export function createAssetStore(options) {
+  const stored = new Map();
+  return (src) => {
+    const key = src.replace(/#.*$/, '');
+    if (!stored.has(key)) {
+      const download = downloadAsset(src, options);
+      stored.set(key, download);
+      download.catch((error) => { if (!error.skip) stored.delete(key); });
+    }
+    return stored.get(key);
+  };
+}
+
+/**
+ * Point the <img> tags in a note's raw HTML (tables too complex for Markdown)
+ * at local files. `localSrc` returns the new src, or undefined to leave a tag as
+ * it is. srcset goes too: a renderer would prefer it to the local src.
+ */
+export function localiseHtmlImages(markdown, localSrc) {
+  return markdown.replace(/<img\b(?:[^>"]|"[^"]*")*>/g, (tag) => {
+    const img = JSDOM.fragment(tag).firstChild;
+    const local = localSrc(img.getAttribute('src'));
+    if (!local) return tag;
+    img.setAttribute('src', local);
+    img.removeAttribute('srcset');
+    img.removeAttribute('sizes');
+    return img.outerHTML;
+  });
 }
 
 function skip(message) {

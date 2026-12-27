@@ -17,7 +17,7 @@ import { Fetcher, CHROME_UA } from './src/fetch.mjs';
 import { clipPage, collectAllLinks } from './src/extract.mjs';
 import { sanitiseFilename, pathFromUrl, uniqueName, safeDecode } from './src/filename.mjs';
 import { formatDate, yamlString } from './src/frontmatter.mjs';
-import { downloadAsset } from './src/assets.mjs';
+import { createAssetStore, localiseHtmlImages } from './src/assets.mjs';
 import {
   crawl, defaultScope, makeFilter, normaliseUrl, fetchSitemapUrls,
 } from './src/crawl.mjs';
@@ -279,7 +279,14 @@ async function main() {
   });
 
   const takenNotes = new Set();
-  const takenAssets = new Set();
+  const storeAsset = createAssetStore({
+    dir: attachmentsDir,
+    taken: new Set(),
+    userAgent: fetcher.userAgent,
+    timeout: opts.timeout,
+    dryRun: opts.dryRun,
+    overwrite: opts.overwrite,
+  });
   const clipped = [];   // { url, key, note, folder, file, markdown, description, site }
   const failures = [];  // { url, error }
   const now = new Date();
@@ -357,18 +364,13 @@ async function main() {
     let { markdown } = result;
     const { meta, images } = result;
 
+    const folderSegments = opts.tree ? pathFromUrl(url, scope) : [];
+
     if (opts.assets && images.length) {
       const map = new Map();
       for (const src of images) {
         try {
-          const { name } = await downloadAsset(src, {
-            dir: attachmentsDir,
-            taken: takenAssets,
-            userAgent: fetcher.userAgent,
-            timeout: opts.timeout,
-            dryRun: opts.dryRun,
-            overwrite: opts.overwrite,
-          });
+          const { name } = await storeAsset(src);
           map.set(src, name);
         } catch (error) {
           if (error.skip) {
@@ -384,9 +386,14 @@ async function main() {
         const local = map.get(src);
         return local ? `![[${local}]]` : match;
       });
+      // Raw HTML cannot hold an embed, so it gets a path relative to the note.
+      const toAttachments = `${'../'.repeat(folderSegments.length)}attachments/`;
+      markdown = localiseHtmlImages(markdown, (src) => {
+        const local = map.get(src);
+        return local && toAttachments + encodeURIComponent(local);
+      });
     }
 
-    const folderSegments = opts.tree ? pathFromUrl(url, scope) : [];
     const note = uniqueName(noteNameFor(meta, url, opts.filename), takenNotes);
     const file = path.join(outDir, ...folderSegments, `${note}.md`);
 
