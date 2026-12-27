@@ -70,6 +70,24 @@ const CALLOUT_SELECTORS = [
   '.alert', '.notice', '.rm-Admonition', '.callout-block',
 ];
 
+/** Marks the element that stands in for a Wiki.js contents template. */
+export const WIKIJS_CONTENTS_SELECTOR = '[data-wsmd-wikijs-contents]';
+
+/**
+ * Wiki.js serves the article inside <template slot="contents"> and lets its
+ * client-side app mount it. Template content is inert: no selector reaches into
+ * it, and stripChrome() removes the element. Swap in a <div> holding the
+ * article. This must run before links are collected or chrome is stripped.
+ */
+export function unwrapWikiJsContents(doc) {
+  for (const template of doc.querySelectorAll('template[slot="contents"]')) {
+    const contents = doc.createElement('div');
+    contents.setAttribute('data-wsmd-wikijs-contents', '');
+    contents.appendChild(template.content);
+    template.replaceWith(contents);
+  }
+}
+
 /**
  * Some frameworks (Mintlify, parts of MDX tooling) render paragraphs and
  * headings as <span data-as="p">. Restore the real element so block structure

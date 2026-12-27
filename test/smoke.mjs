@@ -30,6 +30,13 @@ const page = (title, body, extraHead = '') => `<!doctype html><html><head><title
 
 const LOREM = '<p>' + 'This is a paragraph of real prose so Readability has something to score. '.repeat(6) + '</p>';
 
+// Wiki.js: the title sits outside the article, which is inert until its app runs.
+const wikiJsPage = (title, contents) => `<!doctype html><html><head><title>${title} | Smoke Wiki</title>
+<meta property="og:title" content="${title}"></head><body><div id="root"><page title="${title}">
+<template slot="contents"><div>${contents}</div></template><template slot="comments"><div><comments></comments></div></template>
+</page></div></body></html>`;
+const wikiJsHeading = (level, text) => `<h${level} id="x" class="toc-header"><a class="toc-anchor" href="#x">¶</a> ${text}</h${level}>`;
+
 // Cloudflare email obfuscation: key byte, then each byte XORed with it.
 const cfEmail = (email, key = 0x80) => key.toString(16).padStart(2, '0')
   + [...Buffer.from(email)].map((b) => (b ^ key).toString(16).padStart(2, '0')).join('');
@@ -62,6 +69,14 @@ const ROUTES = {
     <span class="k">pass</span>
 </code></pre></div></div>
       <div class="language-ruby"><div><pre><code>first block</code></pre></div><div><pre><code>second block</code></pre></div></div>`),
+  },
+  '/wiki/start': {
+    type: 'text/html',
+    body: wikiJsPage('Start', `${wikiJsHeading(1, 'Guides')}<ul><li><a href="/wiki/faq">Questions and answers</a></li></ul>`),
+  },
+  '/wiki/faq': {
+    type: 'text/html',
+    body: wikiJsPage('FAQ', `${LOREM}${wikiJsHeading(2, 'Why is the nozzle clogged?')}${LOREM}${wikiJsHeading(2, 'How do I level the bed?')}${LOREM}`),
   },
   '/docs/r': { status: 302, location: '/other/x' },
   '/other/x': { type: 'text/html', body: page('Offsite', LOREM) },
@@ -174,6 +189,35 @@ try {
     // A wrapper shared by several blocks says nothing about any one of them.
     assert.match(rouge, /```\nfirst block\n```/);
     assert.match(rouge, /```\nsecond block\n```/);
+  });
+
+  // --- Run 7: Wiki.js keeps the article in an inert template ------------------
+  const r7 = await run(`${origin}/wiki/start`, '--crawl');
+  await check('Wiki.js contents are clipped and their links crawled', async () => {
+    assert.equal(r7.code, 0, r7.err);
+    // Short and all links, which would fail the generic container checks.
+    const start = await fs.readFile(path.join(tmp, 'Start.md'), 'utf8');
+    assert.match(start, /^# Guides\n\n- \[Questions and answers\]/m);
+    assert.ok((await ls(tmp)).includes('FAQ.md'), r7.err);
+  });
+  await check('Wiki.js toc-header headings survive', async () => {
+    const faq = await fs.readFile(path.join(tmp, 'FAQ.md'), 'utf8');
+    assert.match(faq, /^## Why is the nozzle clogged\?$/m);
+    assert.match(faq, /^## How do I level the bed\?$/m);
+  });
+
+  // --- Leading heading: dropped only when it restates the title ----------------
+  await check('first heading is kept when it differs from the title', () => {
+    const lead = (title, h1) => clipPage(
+      `<html><head><title>${title}</title></head><body><article><h1>${h1}</h1>${LOREM}</article></body></html>`,
+      `${origin}/docs/t`,
+      { readability: false }, // Readability demotes every <h1>, which hides this check
+    ).body.split('\n')[0];
+    assert.equal(lead('Release Notes | Site', 'Series 5.2.1'), '# Series 5.2.1');
+    assert.equal(lead('Setup on Linux', 'Setup'), '# Setup');
+    assert.match(lead('Setup', 'Setup'), /^This is a paragraph/);
+    assert.match(lead('Setup | Site 10.2', 'Setup'), /^This is a paragraph/);
+    assert.match(lead('Site - Setup', 'Setup'), /^This is a paragraph/);
   });
 
   // --- Asset guards, called directly to get past the private-host check -------

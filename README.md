@@ -157,7 +157,9 @@ Matched to the reference clippings, not just to Turndown's defaults:
 - **Inline HTML** Obsidian renders natively (`<sub>`, `<sup>`, `<kbd>`, `<u>`,
   `<abbr>`, `<iframe>`) is preserved.
 - **No H1 restating the title** — the title lives in the frontmatter, as in
-  every reference clipping.
+  every reference clipping. A first heading that differs from the title stays.
+- **Wiki.js** — the article and its links are read from the page's inert
+  `<template slot="contents">`, so these sites do not need `--render`.
 - Images, lazy-loaded images, `<picture>` and image `<object>`s (arXiv's vector
   figures) resolve to absolute URLs; interface icons (declared 24px or smaller)
   are dropped.
